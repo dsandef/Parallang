@@ -30,10 +30,9 @@ define void @read_file(ptr %name, ptr %receiver, i32 %receiver.length) {
   %bytes_read = alloca i32
   call i32 @ReadFile(ptr %handle, ptr %receiver, i32 %receiver.length, ptr %bytes_read, ptr null)
   call i1 @CloseHandle(ptr %handle)
-  
+
   ret void
 }
-
 
 define void @_start() {
 
@@ -208,6 +207,11 @@ return:
   ret i64 %result
 }
 
+define void @write.i32(i32 %x) {
+  %x_ = zext i32 %x to i64
+  call void @write.i64(i64 %x_)
+  ret void
+}
 
 define i64 @main(i64 %argc, ptr %argv) {
   %has_int = icmp eq i64 %argc, 2 
@@ -221,22 +225,77 @@ compute_square:
   %x.offset = getelementptr ptr, ptr %argv, i64 1 
   %x.ptr = load ptr, ptr %x.offset 
 
-  %x = call i64 @parse.i64(ptr %x.ptr) 
 
 
-  %x.sqr = mul i64 %x, %x
-  call void @write.i64(i64 %x.sqr)
-
-
-
-  %f_size = call i32 @get_filesize(ptr @txt.file.path)
+  %f_size = call i32 @get_filesize(ptr %x.ptr)
   %str_size = add i32 %f_size, 1
   %txtfile = alloca i8, i32 %str_size
 
-  call void @read_file(ptr @txt.file.path, ptr %txtfile, i32 %f_size)
+  call void @read_file(ptr %x.ptr, ptr %txtfile, i32 %f_size)
 
   %f_size.i64 = zext i32 %f_size to i64
   call i64 @write(ptr %txtfile, i64 %f_size.i64)
+
+
+  ; init cuda
+  %err_cuInit = call i32 @cuInit(i32 0)
+  call void @write.i32(i32 %err_cuInit)
+  
+  ; get device handle
+  %dev_handle_p = alloca ptr
+  %err_cuDeviceGet = call i32 @cuDeviceGet(ptr %dev_handle_p, i32 0)
+  call void @write.i32(i32 %err_cuDeviceGet)
+  %dev_handle = load ptr, ptr %dev_handle_p
+
+  ; get context
+  %gp_ctx_p = alloca ptr
+  %err_cuCtxCreate = call i32 @cuCtxCreate(ptr %gp_ctx_p, ptr null, i32 0, ptr %dev_handle)
+  call void @write.i32(i32 %err_cuCtxCreate)
+  %gp_ctx = load ptr, ptr %gp_ctx_p
+
+  ; create module
+  %gp_module_p = alloca ptr
+  %err_cuModuleLoadData = call i32 @cuModuleLoadData(ptr %gp_module_p, ptr %txtfile)
+  call void @write.i32(i32 %err_cuModuleLoadData)
+  %gp_module = load ptr, ptr %gp_module_p
+
+  ; get callable function from module
+  %gp_function_p = alloca ptr
+  %err_cuModuleGetFunction = call i32 @cuModuleGetFunction(ptr %gp_function_p, ptr %gp_module, ptr @gp_func_name)
+  call void @write.i32(i32 %err_cuModuleGetFunction)
+  %gp_function = load ptr, ptr %gp_function_p
+
+
+
+  %gout_p = alloca i64, align 8
+  call i32 @cuMemAlloc(ptr %gout_p, i64 8)
+
+  %params = alloca ptr, align 8
+  store ptr %gout_p, ptr %params
+
+  call i64 @write(ptr @alertation, i64 12)
+
+  ; 3. Launch
+  call i32 @cuLaunchKernel(ptr %gp_function, i32 1, i32 1, i32 1, i32 1, i32 1, i32 1, i32 0, ptr null, ptr %params, ptr null)
+
+  call i32 @cuCtxSynchronize()
+
+  ; 4. Copy back. gout_p contains the device pointer, so we load it to pass by value.
+
+  %out = alloca i32
+
+  %gout = load ptr, ptr %gout_p
+  call i32 @cuMemcpyDtoH(ptr %out, ptr %gout, i32 8)
+
+
+  %o = load i64, ptr %out
+  call void @write.i64(i64 %o)
+  
+  call i32 @cuMemFree(ptr %gout)
+  call i32 @cuModuleUnload(ptr %gp_module)
+  call i32 @cuCtxDestroy(ptr %gp_ctx)
+
+
 
   ret i64 0
 }
@@ -253,9 +312,24 @@ declare i32 @ReadFile(ptr, ptr, i32, ptr, ptr)
 declare i1 @GetFileSizeEx(ptr, ptr)
 declare i1 @CloseHandle(ptr)
 
+declare i32 @cuInit(i32)
+declare i32 @cuDeviceGet(ptr, i32)
+declare i32 @cuCtxCreate(ptr, ptr, i32, ptr)
+declare i32 @cuModuleLoadData(ptr, ptr)
+declare i32 @cuModuleGetFunction(ptr, ptr, ptr)
+declare i32 @cuMemAlloc(ptr, i32)
+declare i32 @cuMemcpyHtoD(ptr, ptr, i32)
+declare i32 @cuLaunchKernel(ptr, i32, i32, i32, i32, i32, i32, i32, ptr, ptr, ptr)
+declare i32 @cuCtxSynchronize()
+declare i32 @cuMemcpyDtoH(ptr, ptr, i32)
+declare i32 @cuMemFree(ptr)
+declare i32 @cuModuleUnload(ptr)
+declare i32 @cuCtxDestroy(ptr)
+
+
 
 ;declaration of error message 
-@txt.file.path = private constant [9 x i8] c"test.txt\00"
 @alertation = private constant [12 x i8] c"Alertation!\00"
+@gp_func_name = private constant [7 x i8] c"vecAdd\00"
 @error.msg = private constant [21 x i8] c"Expected an integer.\00"
 @error.outofblock = private constant [28 x i8] c"To many or to few arguments\00"
